@@ -16,9 +16,9 @@ jQuery(function($) {
 			dataType : 'json',
 			data : {
 				action : 'bulk_term_editor',
-				taxonomy : taxonomy
-			},
-			async : false
+				taxonomy : taxonomy,
+				nonce : BTEAjaxObject.nonce
+			}
 		}).done(function(data){
 			$('#bte_field', selecter).html($(elm).html(data)[0]);
 		}).fail(function(){
@@ -33,10 +33,18 @@ jQuery(function($) {
 	});
 	
 	$(document).on('click', selecter + ' input.regex', function() {
-		var reg = new RegExp($('input#fld_regex').val(), 'g');
-		var textareaObj = $('#bte_field textarea', selecter);
-		var html = textareaObj.html();
-		textareaObj.html(html.replace(reg, $('input#fld_characters').val()));
+		try {
+			var reg = new RegExp($('input#fld_regex').val(), 'g');
+			var textareaObj = $('#bte_field textarea', selecter);
+			var html = textareaObj.html();
+
+			textareaObj.html(
+				html.replace(reg, $('input#fld_characters').val())
+			);
+		} catch (e) {
+			window.alert('Invalid regular expression.');
+		}
+
 		return false;
 	});
 });

@@ -3,7 +3,7 @@
 Plugin Name: Bulk Term Editor
 Plugin URI: https://www.560designs.com/development/bulk-term-editor.html
 Description: You can register or edit terms in bulk. Copy cells in the spreadsheet, all that remains is to paste to this plugin.
-Version: 1.1.3
+Version: 1.1.5
 Author: Yuya Hoshino
 Author URI: https://www.560designs.com/
 Text Domain: bulk-term-editor
@@ -46,14 +46,30 @@ class Bulk_Term_Editor {
 	}
 
 	public function bte_admin_menu() {
-		$hook_suffix = add_submenu_page( 'tools.php', 'Bulk Term Editor', 'Bulk Term Editor', 'administrator', 'bulk_term_editor', array ( $this, 'bte_front_page' ) );
+		$hook_suffix = add_submenu_page(
+			'tools.php',
+			'Bulk Term Editor',
+			'Bulk Term Editor',
+			'manage_options',
+			'bulk_term_editor',
+			array ( $this, 'bte_front_page' )
+		);
 		add_action( 'admin_print_scripts-' . $hook_suffix, array ( $this, 'bte_scripts' ) );
 		add_action( 'admin_print_styles-' . $hook_suffix, array ( $this, 'bte_styles' ) );
 	}
 
 	public function bte_scripts() {
-		wp_enqueue_script( 'bte-scripts', plugins_url( 'js/scripts.js', __FILE__ ) );
-		wp_localize_script( 'bte-scripts', 'BTEAjaxObject', array ( 'ajax_url' => admin_url( 'admin-ajax.php' ) ) );
+		wp_enqueue_script(
+			'bte-scripts',
+			plugins_url( 'js/scripts.js', __FILE__ ),
+			array( 'jquery' ),
+			'1.1.5',
+			true
+		);
+		wp_localize_script( 'bte-scripts', 'BTEAjaxObject', array (
+			'ajax_url' => admin_url( 'admin-ajax.php' ),
+			'nonce' => wp_create_nonce( 'bulk_term_editor_ajax' )
+		) );
 	}
 
 	public function bte_styles() {
@@ -67,7 +83,8 @@ class Bulk_Term_Editor {
 		);
 		if ( $this->term_order_exists )
 			$args['orderby'] = 'term_order';
-		$terms = get_terms( $this->taxonomy, $args );
+		$args['taxonomy'] = $this->taxonomy;
+		$terms = get_terms( $args );
 		if ( $terms && !is_wp_error( $terms ) ) {
 			$index++;
 			foreach ( $terms as $term ) {
@@ -79,10 +96,27 @@ class Bulk_Term_Editor {
 	}
 
 	public function bte_ajax() {
-		$this->taxonomy = filter_input ( INPUT_POST, 'taxonomy', FILTER_SANITIZE_SPECIAL_CHARS );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( -1, 403 );
+		}
+
+		check_ajax_referer( 'bulk_term_editor_ajax', 'nonce' );
+
+		$this->taxonomy = isset( $_POST['taxonomy'] ) ? sanitize_key( wp_unslash( $_POST['taxonomy'] ) ) : '';
+		
+		if ( ! taxonomy_exists( $this->taxonomy ) ) {
+			wp_die( -1, 400 );
+		}
+
 		$rows = '';
 
-		$terms = get_terms( $this->taxonomy, 'get=all' . ( $this->term_order_exists ? '&orderby=term_order' : '' ) );
+		$terms = get_terms(
+			array (
+				'taxonomy' => $this->taxonomy,
+				'hide_empty' => false,
+				'orderby' => $this->term_order_exists ? 'term_order' : 'name',
+			)
+		);
 		if ( $terms && !is_wp_error( $terms ) ) {
 			$index = 1;
 			foreach ( $terms as $term ) {
@@ -93,10 +127,7 @@ class Bulk_Term_Editor {
 			}
 		}
 
-		$json = json_encode ( $rows );
-		header ( 'Content-Type: application/json; charset=utf-8' );
-		echo $json;
-		wp_die();
+		wp_send_json( $rows );
 	}
 
 	public function bulk_term_editor_action_js() {
@@ -124,14 +155,27 @@ jQuery(function($) {
 	}
 
 	public function bte_front_page() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die(
+				esc_html__(
+					'You do not have permission to access this page.',
+					'bulk-term-editor'
+				)
+			);
+		}
+
 		global $wpdb;
-		$mode = filter_input ( INPUT_POST, 'mode', FILTER_SANITIZE_SPECIAL_CHARS );
-		$this->taxonomy = filter_input ( INPUT_POST, 'taxonomy', FILTER_SANITIZE_SPECIAL_CHARS );
-		$terms_plain_text = filter_input ( INPUT_POST, 'terms_plain_text', FILTER_SANITIZE_STRING );
+		$mode = isset( $_POST['mode'] ) ? sanitize_key( wp_unslash( $_POST['mode'] ) ) : '';
+		$this->taxonomy = isset( $_POST['taxonomy'] ) ? sanitize_key( wp_unslash( $_POST['taxonomy'] ) ) : '';
+		$terms_plain_text = isset( $_POST['terms_plain_text'] ) ? sanitize_textarea_field( wp_unslash( $_POST['terms_plain_text'] ) ) : '';
 
 		if ( !empty ( $mode ) && $mode == 'add' ) {
+			check_admin_referer( 'bulk_term_editor_action', 'bulk_term_editor_nonce' );
+
 			if ( empty ( $this->taxonomy ) )
 				$this->error[] = __( 'Select a taxonomy.', 'bulk-term-editor' );
+			elseif ( ! taxonomy_exists( $this->taxonomy ) )
+				$this->error[] = __( 'Invalid taxonomy.', 'bulk-term-editor' );
 
 			if ( empty ( $terms_plain_text ) ) {
 				$this->error[] = __( 'Enter terms.', 'bulk-term-editor' );
@@ -232,14 +276,16 @@ jQuery(function($) {
 								}
 
 								// update term_order
-								$wpdb->query( $wpdb->prepare( "
-									UPDATE
-										$wpdb->terms
-									SET
-										term_order = %d
-									WHERE
-										term_id = %d
-								", $row['term_order'], $prev_term_id ) );
+								if ( $this->term_order_exists ) {
+									$wpdb->query( $wpdb->prepare( "
+										UPDATE
+											$wpdb->terms
+										SET
+											term_order = %d
+										WHERE
+											term_id = %d
+									", $row['term_order'], $prev_term_id ) );
+								}
 							}
 
 							// update the hierarchy
@@ -278,6 +324,7 @@ jQuery(function($) {
 <p><?php echo __( 'You can register or edit terms in bulk. Copy cells in the spreadsheet, all that remains is to paste to this plugin.', 'bulk-term-editor' ); ?></p>
 
 <form method="post" action="?page=bulk_term_editor">
+<?php wp_nonce_field( 'bulk_term_editor_action', 'bulk_term_editor_nonce' ); ?>
 <table class="form-table">
 <tr valign="top">
 <th scope="row"><label for="fld_taxonomy"><?php echo __( 'Taxonomy', 'bulk-term-editor' ); ?></label></th>
